@@ -1,0 +1,57 @@
+name: Synthetic Linux MCP lab
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-test:
+    if: github.event.repository.private == false && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout synthetic code only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify source and acquire public image and wheels
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/lab"
+          echo "MANIFEST_SHA256  $(sha256sum SHA256SUMS.txt | cut -d' ' -f1)"
+          echo "MANIFEST_EXPECTED  39c571c0ea119b53a4798a98f65dee4a87616d7a4eaba9b700d907e888eedf85"
+          echo "39c571c0ea119b53a4798a98f65dee4a87616d7a4eaba9b700d907e888eedf85  SHA256SUMS.txt" | sha256sum -c -
+          sha256sum -c SHA256SUMS.txt
+          test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 10
+          test "$(find . -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 10
+          docker pull --platform linux/amd64 docker.io/library/python:3.14.10-slim-bookworm
+          image_id="$(docker image inspect --format '{{.Id}}' docker.io/library/python:3.14.10-slim-bookworm)"
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker image inspect --format 'IMAGE_DIGESTS={{json .RepoDigests}} ARCH={{.Architecture}} OS={{.Os}}' "$image_id"
+          test "$(docker image inspect --format '{{.Architecture}}' "$image_id")" = amd64
+          test "$(docker image inspect --format '{{.Os}}' "$image_id")" = linux
+          echo "LAB_IMAGE_ID=$image_id" >> "$GITHUB_ENV"
+          wheel_dir="$(mktemp -d "$RUNNER_TEMP/lab-wheels.XXXXXXXX")"
+          chmod 755 "$wheel_dir"
+          echo "LAB_WHEEL_DIR=$wheel_dir" >> "$GITHUB_ENV"
+          docker run --rm --pull never --platform linux/amd64 \
+            --user "$(id -u):$(id -g)" --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 128 --memory 768m --cpus 1 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/lab,dst=/lab,readonly" \
+            --mount "type=bind,src=$wheel_dir,dst=/wheels" \
+            -e HOME=/tmp -e PIP_CONFIG_FILE=/dev/null \
+            "$image_id" python -I -B -m pip --isolated --disable-pip-version-check --no-input --no-cache-dir download --index-url https://pypi.org/simple --no-deps --only-binary=:all: --require-hashes -r /lab/requirements-linux.lock -d /wheels
+      - name: Run existing Linux lab without external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --pull never --platform linux/amd64 \
+            --network none --user 65532:65532 --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 128 --memory 1024m --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/lab,dst=/lab,readonly" \
+            --mount "type=bind,src=$LAB_WHEEL_DIR,dst=/wheels,readonly" \
+            -e HOME=/tmp -e MAS_LAB_MODE=local \
+            "$LAB_IMAGE_ID" python -I -B /lab/run_linux.py --wheels /wheels
