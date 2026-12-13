@@ -1,0 +1,120 @@
+name: RC3 systemd environment preflight
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  environment-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify isolated VM and cgroup lifecycle with synthetic listeners
+        shell: bash
+        env:
+          PUBLIC_REPO: ${{ github.event.repository.private == false }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          test "$PUBLIC_REPO" = true
+          test "$EVENT_NAME" = workflow_dispatch
+          test "$(cat /proc/1/comm)" = systemd
+          test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+          sudo -n true
+          systemd --version | head -n 1
+          echo "RUNNER_IMAGE=${ImageOS:-unknown}/${ImageVersion:-unknown}"
+          echo "SYSTEMD_CGROUP_ENV PASS"
+          if command -v nginx >/dev/null; then
+            nginx -v 2>&1
+            dpkg-query -W -f='${Package} ${Version}\n' nginx nginx-core nginx-common 2>/dev/null || true
+            sha256sum "$(command -v nginx)"
+          else
+            echo 'NGINX INVENTORY OPEN'
+          fi
+          py="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/Python/3.14.10/x64/bin/python3.14"
+          if test -x "$py"; then
+            "$py" -I -B --version
+            sha256sum "$py"
+            echo 'EXACT_PYTHON_CACHE PRESENT; SDK NOT TESTED'
+          else
+            echo 'EXACT_PYTHON_CACHE NOT FOUND; SDK NOT TESTED'
+          fi
+          prefix="mas-rc3-probe-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            for suffix in expiry crash; do
+              sudo -n systemctl stop "$prefix-$suffix.service" >/dev/null 2>&1 || true
+              sudo -n systemctl reset-failed "$prefix-$suffix.service" >/dev/null 2>&1 || true
+            done
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          fixture=$(cat <<'PY'
+          import os, signal, socket, time
+          assert os.getuid() != 0
+          signal.signal(signal.SIGTERM, signal.SIG_IGN)
+          child = os.fork()
+          port = 18081 if child else 18082
+          with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+              listener.bind(('127.0.0.1', port))
+              listener.listen(1)
+              while True:
+                  time.sleep(1)
+          PY
+          )
+          probe() {
+            local mode="$1" unit="$prefix-$1.service" start="$SECONDS"
+            local main cg pid sockets ready=0 result
+            local -a pids=()
+            sudo -n systemd-run --quiet --unit="$unit" \
+              --property=Type=exec --property=DynamicUser=yes \
+              --property=PrivateNetwork=yes --property=PrivateTmp=yes \
+              --property=ProtectSystem=strict --property=ProtectHome=yes \
+              --property=ProtectControlGroups=yes --property=NoNewPrivileges=yes \
+              --property=KillMode=control-group --property=Restart=no \
+              --property=RuntimeMaxSec=15s --property=TimeoutStopSec=2s \
+              --property=SendSIGKILL=yes --property=TasksMax=16 \
+              --property=MemoryMax=128M --property=LimitNOFILE=64 \
+              --property=StandardOutput=null --property=StandardError=null \
+              /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B -c "$fixture"
+            for i in {1..25}; do
+              main=$(sudo -n systemctl show "$unit" -p MainPID --value)
+              cg=$(sudo -n systemctl show "$unit" -p ControlGroup --value)
+              if [[ "$main" =~ ^[1-9][0-9]*$ && "$cg" == "/system.slice/$unit" ]] && test -f "/sys/fs/cgroup$cg/cgroup.procs"; then
+                mapfile -t pids < <(sudo -n cat "/sys/fs/cgroup$cg/cgroup.procs")
+                sockets=$(sudo -n nsenter --target "$main" --net -- ss -H -ltn | awk '{print $4}' | sort)
+                if [[ ${#pids[@]} -eq 2 && "$sockets" == $'127.0.0.1:18081\n127.0.0.1:18082' ]]; then
+                  ready=1; break
+                fi
+              fi
+              sleep .2
+            done
+            test "$ready" -eq 1
+            test "$(sudo -n nsenter --target "$main" --net -- ip -o link show | awk -F': ' '{print $2}')" = lo
+            for pid in "${pids[@]}"; do
+              test "$(awk '/^Uid:/{print $2}' "/proc/$pid/status")" -ne 0
+              test "$(readlink "/proc/$pid/ns/net" 2>/dev/null || sudo -n readlink "/proc/$pid/ns/net")" != "$(readlink /proc/self/ns/net)"
+            done
+            echo "${mode^^}_PRIVATE_NETWORK_TWO_LISTENERS PASS"
+            if [[ "$mode" == crash ]]; then
+              sudo -n systemctl kill --kill-whom=main --signal=SIGKILL "$unit"
+            fi
+            while sudo -n systemctl is-active --quiet "$unit" || [[ "$(sudo -n systemctl show "$unit" -p SubState --value)" == stop* ]]; do
+              test "$((SECONDS-start))" -lt 24
+              sleep .2
+            done
+            # Failed is expected: RuntimeMaxSec or a deliberate SIGKILL.
+            result=$(sudo -n systemctl show "$unit" -p Result --value)
+            if [[ "$mode" == expiry ]]; then test "$result" = timeout; else test "$result" = signal; fi
+            for pid in "${pids[@]}"; do test ! -e "/proc/$pid"; done
+            if test -e "/sys/fs/cgroup$cg/cgroup.procs"; then
+              test -z "$(sudo -n cat "/sys/fs/cgroup$cg/cgroup.procs")"
+            fi
+            sleep 2
+            test "$(sudo -n systemctl show "$unit" -p MainPID --value)" = 0
+            test "$(sudo -n systemctl show "$unit" -p NRestarts --value)" = 0
+            test "$((SECONDS-start))" -lt 28
+            echo "${mode^^}_CGROUP_CLEANUP_NO_RESTART PASS"
+          }
+          probe expiry
+          probe crash
+          echo 'RC3_SYSTEMD_ENV_PREFLIGHT_PASS'
+          echo 'SCOPE: synthetic lifecycle only; SDK, exact ingress, reboot, cloud and deployment NOT TESTED'
