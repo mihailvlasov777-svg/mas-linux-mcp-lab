@@ -1,4 +1,4 @@
-name: Synthetic Linux MCP lab
+name: H29L12C synthetic Linux SDK regression
 on:
   workflow_dispatch:
 permissions:
@@ -20,14 +20,14 @@ jobs:
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/lab"
           echo "MANIFEST_SHA256  $(sha256sum SHA256SUMS.txt | cut -d' ' -f1)"
-          echo "MANIFEST_EXPECTED  39c571c0ea119b53a4798a98f65dee4a87616d7a4eaba9b700d907e888eedf85"
-          echo "39c571c0ea119b53a4798a98f65dee4a87616d7a4eaba9b700d907e888eedf85  SHA256SUMS.txt" | sha256sum -c -
+          echo "MANIFEST_EXPECTED  2dd6cbeab9cfb930eac1576da387a08d05ddf0d7ab7b943804bb65b840ad61ec"
+          echo "2dd6cbeab9cfb930eac1576da387a08d05ddf0d7ab7b943804bb65b840ad61ec  SHA256SUMS.txt" | sha256sum -c -
           sha256sum -c SHA256SUMS.txt
-          test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 10
-          test "$(find . -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 10
-          docker pull --platform linux/amd64 docker.io/library/python:3.14.10-slim-bookworm
-          image_id="$(docker image inspect --format '{{.Id}}' docker.io/library/python:3.14.10-slim-bookworm)"
-          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 15
+          test "$(find . -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 15
+          docker pull --platform linux/amd64 docker.io/library/python@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
+          image_id="$(docker image inspect --format '{{.Id}}' docker.io/library/python@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d)"
+          test "$image_id" = "sha256:2bd6d0438d9002c088929e01ab28d462e0b8420299a4d027a543ba0f2fd5c35e"
           docker image inspect --format 'IMAGE_DIGESTS={{json .RepoDigests}} ARCH={{.Architecture}} OS={{.Os}}' "$image_id"
           test "$(docker image inspect --format '{{.Architecture}}' "$image_id")" = amd64
           test "$(docker image inspect --format '{{.Os}}' "$image_id")" = linux
