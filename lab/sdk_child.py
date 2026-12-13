@@ -27,7 +27,7 @@ if __name__=='__main__':
     inventory()
     mode=sys.argv[1]
     if mode=='inventory':sys.exit(0)
-    mod={'sdk':'test_sdk','loopback':'test_loopback'}[mode]
-    suite=unittest.defaultTestLoader.loadTestsFromName(mod)
+    mods={'sdk':['test_sdk'],'loopback':['test_loopback'],'logging':['test_sdk_logging'],'regression':['test_policy','test_limits','test_ingress_delta','test_payload_hardening']}[mode]
+    suite=unittest.defaultTestLoader.loadTestsFromNames(mods)
     result=unittest.TextTestRunner(verbosity=2).run(suite)
-    sys.exit(0 if result.wasSuccessful() and result.testsRun==1 else 1)
+    sys.exit(0 if result.wasSuccessful() and result.testsRun==(53 if mode=='regression' else 1) and not result.skipped else 1)

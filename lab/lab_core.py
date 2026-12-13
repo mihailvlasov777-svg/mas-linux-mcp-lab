@@ -7,6 +7,8 @@ import time
 from dataclasses import dataclass
 
 MAX_BODY = 8192
+MAX_HEADER_BYTES = 8192
+MAX_HEADERS = 64
 MAX_CONCURRENT = 4
 MAX_PER_MINUTE = 60
 BODY_TIMEOUT = 5.0
@@ -86,12 +88,26 @@ def validate_body(raw):
     if method == 'notifications/initialized':
         if 'id' in req or req.get('params', {}) != {}:
             raise ValueError('NOTIFICATION')
-    elif 'id' not in req or type(req['id']) not in (int, str):
+    elif 'id' not in req or type(req['id']) is not int or not -(2**53-1) <= req['id'] <= 2**53-1:
         raise ValueError('ID')
     params = req.get('params', {})
     if not isinstance(params, dict):
         raise ValueError('PARAMS')
-    if method == 'tools/call':
+    if method == 'initialize':
+        # Local experiment: no arbitrary client text or capabilities reach the SDK.
+        # External client compatibility must be assessed separately.
+        if set(params) - {'protocolVersion', 'capabilities', 'clientInfo'}:
+            raise ValueError('INIT_FIELDS')
+        version = params.get('protocolVersion')
+        if not isinstance(version, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', version):
+            raise ValueError('INIT_PROTOCOL')
+        if params.get('capabilities', {}) != {}:
+            raise ValueError('INIT_CAPABILITIES')
+        info = params.get('clientInfo', {})
+        if not isinstance(info, dict) or set(info) - {'name', 'version'} or any(not isinstance(v, str) for v in info.values()):
+            raise ValueError('INIT_CLIENT')
+        req['params'] = {'protocolVersion': version, 'capabilities': {}, 'clientInfo': {'name':'mas-local-lab', 'version':'1'}}
+    elif method == 'tools/call':
         name = params.get('name')
         if not isinstance(name, str) or name not in TOOLS or set(params) - {'name','arguments'} or params.get('arguments', {}) != {}:
             raise ValueError('TOOL_INPUT')
@@ -117,24 +133,6 @@ class Gate:
         async def reject(status):
             await send({'type':'http.response.start','status':status,'headers':[(b'content-type',b'text/plain'),(b'cache-control',b'no-store')]})
             await send({'type':'http.response.body','body':b'LAB_REQUEST_REFUSED'})
-        if not self.policy.active():
-            return await reject(410)
-        if scope.get('path') != '/mcp' or scope.get('query_string', b''):
-            return await reject(404)
-        if scope.get('method') != 'POST':
-            return await reject(405)
-        headers = scope.get('headers', [])
-        def values(key): return [v for k,v in headers if k.lower() == key]
-        if values(b'host') != [self.policy.host.encode()]:
-            return await reject(421)
-        origins = values(b'origin')
-        if origins not in ([], [self.policy.origin.encode()]):
-            return await reject(403)
-        ct = values(b'content-type')
-        if len(ct) != 1 or ct[0].split(b';')[0].strip().lower() != b'application/json':
-            return await reject(415)
-        if values(b'content-encoding'):
-            return await reject(415)
         # One ASGI event loop/one worker only. All increments before the first await.
         now = time.monotonic()
         while self.arrivals and self.arrivals[0] <= now - 60:
@@ -144,6 +142,26 @@ class Gate:
         self.arrivals.append(now)
         self.inflight += 1
         try:
+            if not self.policy.active():
+                return await reject(410)
+            if scope.get('path') != '/mcp' or scope.get('query_string', b''):
+                return await reject(404)
+            if scope.get('method') != 'POST':
+                return await reject(405)
+            headers = scope.get('headers', [])
+            if len(headers) > MAX_HEADERS or sum(len(k)+len(v)+4 for k,v in headers) > MAX_HEADER_BYTES:
+                return await reject(431)
+            def values(key): return [v for k,v in headers if k.lower() == key]
+            if values(b'host') != [self.policy.host.encode()]:
+                return await reject(421)
+            origins = values(b'origin')
+            if origins not in ([], [self.policy.origin.encode()]):
+                return await reject(403)
+            ct = values(b'content-type')
+            if len(ct) != 1 or ct[0].split(b';')[0].strip().lower() != b'application/json':
+                return await reject(415)
+            if values(b'content-encoding'):
+                return await reject(415)
             await self._process(scope, receive, send, reject)
         finally:
             self.inflight -= 1
@@ -169,11 +187,15 @@ class Gate:
         if oversized:
             return await reject(413)
         try:
-            validate_body(bytes(body))
+            parsed = validate_body(bytes(body))
         except (ValueError, UnicodeError, RecursionError, TypeError):
             return await reject(400)
         if not self.policy.active():
             return await reject(410)
+        # Only the initialize envelope needs rebuilding. Reconcile Content-Length.
+        if parsed['method'] == 'initialize':
+            body = json.dumps(parsed, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+            scope = dict(scope, headers=[(k,v) for k,v in scope.get('headers',[]) if k.lower() != b'content-length'] + [(b'content-length',str(len(body)).encode('ascii'))])
         sent = False
         async def replay():
             nonlocal sent

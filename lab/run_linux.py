@@ -90,7 +90,7 @@ def main():
         for r in rows:shutil.copyfile(args.wheels/r['wheel'],work/'wheels'/r['wheel'])
         verify_wheels(work/'wheels',rows)
         shutil.copyfile(HERE/'requirements-linux.lock',work/'requirements-linux.lock')
-        for name in ('server.py','lab_core.py','assert_contract.py','test_sdk.py','test_loopback.py','sdk_child.py','linux_pins.json'):
+        for name in ('server.py','lab_core.py','assert_contract.py','test_sdk.py','test_loopback.py','sdk_child.py','linux_pins.json','test_sdk_logging.py','test_policy.py','test_limits.py','test_ingress_delta.py','test_payload_hardening.py'):
             shutil.copyfile(HERE/name,work/'lab'/name)
             require(sha(HERE/name)==sha(work/'lab'/name),'COPY_HASH')
         env={'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':str(work/'scratch'),'TMPDIR':str(work/'scratch'),'PIP_CONFIG_FILE':os.devnull,'LANG':'C.UTF-8','MAS_LAB_MODE':'local'}
@@ -98,12 +98,12 @@ def main():
         py=work/'venv/bin/python'
         if not run('INSTALL_OFFLINE',pip_args(py,work),work,env,240):return 4
         if not run('PIP_CHECK',[str(py),'-I','-B','-m','pip','--isolated','--disable-pip-version-check','check'],work,env,60):return 5
-        for stage,mode in [('INVENTORY','inventory'),('SDK_TEST','sdk'),('LOOPBACK_TEST','loopback')]:
+        for stage,mode in [('INVENTORY','inventory'),('SDK_TEST','sdk'),('LOOPBACK_TEST','loopback'),('SDK_LOGGING_TEST','logging'),('LOCAL_REGRESSION','regression')]:
             if not run(stage,[str(py),'-I','-B',str(work/'lab/sdk_child.py'),mode],work,env,90):return 6
-    print(json.dumps({'verdict':'H29L9_LINUX_SDK_PASS','packages':29,'sdk':'1.30.0','remote_mcp':'NOT_TESTED','external_deployment':'NO_GO','model_calls':0}),flush=True)
+    print(json.dumps({'verdict':'H29L12C_LINUX_SDK_PASS','packages':29,'sdk':'1.30.0','remote_mcp':'NOT_TESTED','external_deployment':'NO_GO','model_calls':0}),flush=True)
     return 0
 
 if __name__=='__main__':
     try:sys.exit(main())
     except (OSError,ValueError,TypeError,KeyError) as e:
-        print(json.dumps({'verdict':'H29L9_BLOCKED','reason':str(e) if isinstance(e,ValueError) else type(e).__name__,'external_deployment':'NO_GO'}));sys.exit(2)
+        print(json.dumps({'verdict':'H29L12C_BLOCKED','reason':str(e) if isinstance(e,ValueError) else type(e).__name__,'external_deployment':'NO_GO'}));sys.exit(2)
