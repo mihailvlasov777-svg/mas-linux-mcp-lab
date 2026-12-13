@@ -1,0 +1,50 @@
+# LOCAL LAB ONLY. Not a TLS or public configuration.
+worker_processes 1;
+master_process off;
+daemon off;
+pid nginx.pid;
+error_log /dev/null emerg;
+events { worker_connections 32; }
+http {
+    access_log off;
+    server_tokens off;
+    client_header_timeout 2s;
+    client_body_timeout 2s;
+    client_header_buffer_size 1k;
+    large_client_header_buffers 2 4k;
+    client_max_body_size 8k;
+    client_body_buffer_size 8k;
+    client_body_temp_path body;
+    proxy_temp_path proxy;
+    fastcgi_temp_path fastcgi;
+    uwsgi_temp_path uwsgi;
+    scgi_temp_path scgi;
+    keepalive_timeout 0;
+    send_timeout 2s;
+    limit_conn_zone $server_name zone=lab:1m;
+    server {
+        listen 127.0.0.1:@FRONT@ backlog=16;
+        server_name localhost;
+        limit_conn lab 4;
+        limit_conn_status 429;
+        location = /mcp {
+            if ($http_host != "127.0.0.1:@FRONT@") { return 421; }
+            if ($request_method != POST) { return 405; }
+            if ($request_uri != /mcp) { return 404; }
+            if ($http_origin != "") { return 403; }
+            proxy_http_version 1.1;
+            proxy_set_header Host 127.0.0.1:@BACK@;
+            proxy_set_header Connection close;
+            proxy_set_header X-Forwarded-For "";
+            proxy_set_header X-Forwarded-Proto "";
+            proxy_set_header Forwarded "";
+            proxy_request_buffering off;
+            proxy_buffering off;
+            proxy_connect_timeout 1s;
+            proxy_send_timeout 2s;
+            proxy_read_timeout 12s;
+            proxy_pass http://127.0.0.1:@BACK@;
+        }
+        location / { return 404; }
+    }
+}
