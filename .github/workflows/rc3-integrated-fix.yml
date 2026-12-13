@@ -1,0 +1,73 @@
+name: RC3 integrated lifecycle observer fix
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [expiry, crash]
+    steps:
+      - name: Require authorized public hosted manual CI
+        shell: bash
+        env:
+          PUBLIC_REPO: ${{ github.event.repository.private == false }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          test "$PUBLIC_REPO" = true
+          test "$EVENT_NAME" = workflow_dispatch
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+      - name: Checkout synthetic code only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify pinned source manifest before any candidate code
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/rc3"
+          echo "MANIFEST_EXPECTED 4ea272c286fe187affcc46e7ab233908f8d37b1ac45127ad281385233e9665b5"
+          echo "4ea272c286fe187affcc46e7ab233908f8d37b1ac45127ad281385233e9665b5  SHA256SUMS.txt" | sha256sum -c -
+          sha256sum -c SHA256SUMS.txt
+      - name: Apply exact CI observer correction in disposable checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PYFIX'
+          from pathlib import Path
+          import hashlib
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          p=Path('rc3/ci/run_native.sh')
+          m=Path('rc3/SHA256SUMS.txt')
+          raw=p.read_bytes(); manifest=m.read_bytes()
+          if sha(raw)!='42df8bf9441e5c26cddad555696a4be1a78cd03db24740eb1edadfa402993f4c' or sha(manifest)!='4ea272c286fe187affcc46e7ab233908f8d37b1ac45127ad281385233e9665b5':
+              raise SystemExit('ORIGINAL_PINS_MISMATCH')
+          old='while sudo -n systemctl is-active --quiet "$unit" || [[ "$(sudo -n systemctl show "$unit" -p SubState --value)" == stop* ]]; do\n  now=$(/usr/bin/python3 -I -B -c \'import time; print(time.clock_gettime_ns(time.CLOCK_BOOTTIME))\')\n  test "$now" -lt "$lease_end"\n  sleep .2\ndone'
+          new='# Observe terminal ActiveState, not a subset of transitional SubState values.\n# Never extend the original absolute lease; unknown states fail closed.\nwhile :; do\n  now=$(/usr/bin/python3 -I -B -c \'import time; print(time.clock_gettime_ns(time.CLOCK_BOOTTIME))\')\n  test "$now" -lt "$lease_end"\n  active=$(sudo -n systemctl show "$unit" -p ActiveState --value)\n  case "$active" in\n    inactive|failed) break ;;\n    active|activating|deactivating|reloading|refreshing|maintenance) sleep .2 ;;\n    *) echo RC3_UNEXPECTED_UNIT_STATE >&2; exit 1 ;;\n  esac\ndone\nprintf \'RC3_TERMINAL_STATE %s\\n\' "$active"'
+          s=raw.decode('utf-8')
+          if s.count(old)!=1 or s.count('.github/workflows/rc3-integrated.yml')!=1:
+              raise SystemExit('PATCH_CONTEXT_MISMATCH')
+          fixed=s.replace(old,new).replace('.github/workflows/rc3-integrated.yml','.github/workflows/rc3-integrated-fix.yml').encode('utf-8')
+          updated=manifest.replace(b'42df8bf9441e5c26cddad555696a4be1a78cd03db24740eb1edadfa402993f4c',b'be1633bc86728998ec35fcd035c025cf0377ccd1914eadac24faf5b826ddb650')
+          if sha(fixed)!='be1633bc86728998ec35fcd035c025cf0377ccd1914eadac24faf5b826ddb650' or sha(updated)!='31471c39c42c314539a734ae56a6ddbe9af964afef48d187d2fda436c428e9d4':
+              raise SystemExit('PATCHED_PINS_MISMATCH')
+          p.write_bytes(fixed); m.write_bytes(updated)
+          print('RC3_OBSERVER_PATCH_PASS',sha(fixed),sha(updated))
+          PYFIX
+          cd "$GITHUB_WORKSPACE/rc3"
+          echo "31471c39c42c314539a734ae56a6ddbe9af964afef48d187d2fda436c428e9d4  SHA256SUMS.txt" | sha256sum -c -
+          sha256sum -c SHA256SUMS.txt
+          bash -n ci/run_native.sh
+      - name: Offline SDK and systemd private-stack integration
+        shell: bash
+        env:
+          PUBLIC_REPO: ${{ github.event.repository.private == false }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: bash rc3/ci/run_native.sh "$SCENARIO"
