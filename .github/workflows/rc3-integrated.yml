@@ -1,0 +1,44 @@
+name: RC3 integrated private MCP lifecycle
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [expiry, crash]
+    steps:
+      - name: Require authorized public hosted manual CI
+        shell: bash
+        env:
+          PUBLIC_REPO: ${{ github.event.repository.private == false }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          test "$PUBLIC_REPO" = true
+          test "$EVENT_NAME" = workflow_dispatch
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+      - name: Checkout synthetic code only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify pinned source manifest before any candidate code
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/rc3"
+          echo "MANIFEST_EXPECTED 4ea272c286fe187affcc46e7ab233908f8d37b1ac45127ad281385233e9665b5"
+          echo "4ea272c286fe187affcc46e7ab233908f8d37b1ac45127ad281385233e9665b5  SHA256SUMS.txt" | sha256sum -c -
+          sha256sum -c SHA256SUMS.txt
+      - name: Offline SDK and systemd private-stack integration
+        shell: bash
+        env:
+          PUBLIC_REPO: ${{ github.event.repository.private == false }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: bash rc3/ci/run_native.sh "$SCENARIO"
